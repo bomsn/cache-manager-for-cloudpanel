@@ -123,6 +123,18 @@ final class CloudPanelVarnish implements PageCacheServer
         return Result::success(__('CloudPanel\'s Varnish accepted a purge from this site, and its pages carry the site\'s cache tag. Nothing was cleared.', 'cache-manager-for-cloudpanel'));
     }
 
+    /**
+     * CloudPanel's controller labels each page Varnish may keep with the site's
+     * cache tag. A response that reaches the visitor without the tag says nothing
+     * either way (CloudPanel's VCL may remove the header before delivery), so only
+     * the tag counts, as kept.
+     */
+    public function kept(array $response): ?bool
+    {
+        $tags = explode(',', (string) wp_remote_retrieve_header($response, 'x-cache-tags'));
+        return $this->prefix() !== '' && in_array($this->prefix(), $tags, true) ? true : null;
+    }
+
     public function conflict(): string
     {
         return defined(self::CLP_VARNISH_CACHE)

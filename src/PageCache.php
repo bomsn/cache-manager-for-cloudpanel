@@ -108,18 +108,54 @@ final class PageCache implements UrlLayer
         if ($warm !== null) {
             $status['meter'] = [
                 'label' => __('Last warm-up', 'cache-manager-for-cloudpanel'),
-                'value' => $warm['warmed'],
+                'value' => $warm[CacheWarmer::STORED],
                 'max' => $warm['total'],
-                'text' => sprintf(
-                    /* translators: 1: pages preloaded, 2: pages attempted, 3: time since, e.g. "5 mins ago" */
-                    __('%1$d of %2$d pages, %3$s', 'cache-manager-for-cloudpanel'),
-                    $warm['warmed'],
-                    $warm['total'],
-                    CacheLayers::ago($warm['time'])
-                ),
+                'text' => $warm['finished'] > 0
+                    ? sprintf(
+                        /* translators: 1: pages stored, 2: pages warmed, 3: time since, e.g. "5 mins ago" */
+                        __('%1$d of %2$d pages stored, %3$s', 'cache-manager-for-cloudpanel'),
+                        $warm[CacheWarmer::STORED],
+                        $warm['total'],
+                        CacheLayers::ago($warm['finished'])
+                    )
+                    : sprintf(
+                        /* translators: 1: pages stored so far, 2: pages to warm */
+                        __('In progress: %1$d of %2$d pages stored so far', 'cache-manager-for-cloudpanel'),
+                        $warm[CacheWarmer::STORED],
+                        $warm['total']
+                    ),
             ];
+            $status['details'] += self::warmupExceptions($warm);
         }
         return $status;
+    }
+
+    /**
+     * The warm-up's pages that were not stored, with their reasons, and those the
+     * page cache did not confirm, for the status card.
+     *
+     * @return array<string, string>
+     */
+    private static function warmupExceptions(array $warm): array
+    {
+        $details = [];
+        $missed = $warm[CacheWarmer::NOT_STORED] + $warm[CacheWarmer::FAILED];
+        if ($missed > 0) {
+            $shown = array_slice($warm['notes'], 0, 3);
+            $more = $missed - count($shown);
+            $details[__('Not stored', 'cache-manager-for-cloudpanel')] = implode('; ', $shown) . ($more > 0
+                /* translators: %d: number of further pages */
+                ? ' ' . sprintf(_n('and %d more page', 'and %d more pages', $more, 'cache-manager-for-cloudpanel'), $more)
+                : '');
+        }
+        if ($warm[CacheWarmer::UNCONFIRMED] > 0) {
+            $details[__('Not confirmed', 'cache-manager-for-cloudpanel')] = sprintf(
+                /* translators: %d: number of pages */
+                _n('%d page loaded, but the page cache did not say whether it kept it', '%d pages loaded, but the page cache did not say whether it kept them', $warm[CacheWarmer::UNCONFIRMED], 'cache-manager-for-cloudpanel'),
+                $warm[CacheWarmer::UNCONFIRMED]
+            );
+        }
+        return $details;
     }
 
     public function clear(): Result

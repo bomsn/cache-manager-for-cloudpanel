@@ -1,7 +1,7 @@
 <?php
 /**
  * Removes everything the plugin stored: its options, the Cloudflare token, the
- * invalidation queue table and any scheduled events.
+ * Elementor styling rebuild, the invalidation queue table and any scheduled events.
  *
  * The plugin's classes are not loaded during uninstall, so the names are spelled
  * out here; they match the constants in src/. Server settings (wp-config.php
@@ -20,12 +20,16 @@ foreach ([
     'cache_manager_for_cloudpanel_cloudflare_zone',
     'cache_manager_for_cloudpanel_error',
     'cache_manager_for_cloudpanel_changes',
+    'cache_manager_for_cloudpanel_styling',
+    'cache_manager_for_cloudpanel_styling_lock',
+    'cache_manager_for_cloudpanel_last_styling',
 ] as $option) {
     delete_option($option);
 }
 
-foreach (['cache_manager_for_cloudpanel_retry', 'cache_manager_for_cloudpanel_warm'] as $hook) {
-    wp_clear_scheduled_hook($hook);
+// Every event of each hook, whatever its arguments (a warm-up carries its pages).
+foreach (['cache_manager_for_cloudpanel_retry', 'cache_manager_for_cloudpanel_warm', 'cache_manager_for_cloudpanel_styling'] as $hook) {
+    wp_unschedule_hook($hook);
 }
 
 global $wpdb;

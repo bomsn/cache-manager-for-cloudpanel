@@ -7,7 +7,7 @@ namespace CacheManagerForCloudPanel;
  */
 final class PublicPage
 {
-    public function __construct(private Configuration $configuration) {}
+    public function __construct(private Configuration $configuration, private StylingRebuild $rebuild) {}
 
     public function register(): void
     {
@@ -48,6 +48,12 @@ final class PublicPage
             if (preg_match('/^(Set-Cookie:|Cache-Control:.*(?:private|no-store|no-cache)|Pragma:.*no-cache)/i', $header)) {
                 return;
             }
+        }
+        // While Elementor's styling is rebuilt after Elementor deleted it, a page
+        // may be built without its styling: the policy must not keep it. Checked
+        // last, so only a page that would otherwise be stored pays for the query.
+        if ($this->rebuild->holding()) {
+            return;
         }
         header('X-Cache-Manager-For-CloudPanel-Public: 1');
         // s-maxage is what Cloudflare and browsers may keep; the origin lifetime is

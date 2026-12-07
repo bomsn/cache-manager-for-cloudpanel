@@ -10,6 +10,15 @@ final class ContentInvalidation
     public const SITE_CHANGE_HOOKS = ['wp_update_nav_menu', 'switch_theme', 'customize_save_after', 'upgrader_process_complete',
         'activated_plugin', 'deactivated_plugin'];
 
+    /**
+     * Post metadata that is not content: the editor's lock and last editor, and the
+     * caches Elementor derives from content (its generated styling, element cache
+     * and page assets), written on page views and when StylingRebuild builds the
+     * styling. A content change that alters them is saved with the post itself,
+     * which clears the page cache.
+     */
+    private const IGNORED_METADATA = ['_edit_lock', '_edit_last', '_elementor_css', '_elementor_element_cache', '_elementor_page_assets'];
+
     public function __construct(private InvalidationQueue $queue) {}
 
     public function register(): void
@@ -64,7 +73,7 @@ final class ContentInvalidation
 
     public function metadata($metadataIds, int $id, string $key): void
     {
-        if (in_array($key, ['_edit_lock', '_edit_last'], true) || self::pageView()) {
+        if (in_array($key, self::IGNORED_METADATA, true) || self::pageView()) {
             return;
         }
         $this->terms($id);

@@ -67,6 +67,7 @@ namespace {
         $GLOBALS['test']['requests'][] = ['url' => $url] + $args;
         return array_shift($GLOBALS['test']['responses']) ?? new WP_Error('http', 'no response queued');
     }
+    function wp_remote_get($url, $args) { return wp_remote_request($url, ['method' => 'GET'] + $args); }
     function wp_remote_retrieve_response_code($response) { return is_array($response) ? $response['code'] : ''; }
     function wp_remote_retrieve_header($response, $name) { return is_array($response) ? ($response['headers'][$name] ?? '') : ''; }
     function wp_remote_retrieve_body($response) { return is_array($response) ? ($response['body'] ?? '') : ''; }
@@ -211,9 +212,12 @@ namespace {
         $configuration = configuration($servers);
         $settings = new P\Settings();
         $queue = new P\InvalidationQueue($configuration);
-        $page = new P\PageCache($configuration, $queue, new P\CacheWarmer($configuration, $settings));
+        $warmer = new P\CacheWarmer($configuration, $settings);
+        $page = new P\PageCache($configuration, $queue, $warmer);
         $cloudflare = new P\Cloudflare($configuration, $settings);
-        return [new P\CacheLayers($configuration, $settings, $page, $cloudflare, new P\ObjectCache(), new P\WordPressCaches($queue)), $page, $cloudflare];
+        $styling = new P\ElementorStyling();
+        $wordpress = new P\WordPressCaches($styling, new P\StylingRebuild($styling, $queue, $warmer));
+        return [new P\CacheLayers($configuration, $settings, $page, $cloudflare, new P\ObjectCache(), $wordpress), $page, $cloudflare];
     }
 
     // Page cache: the request target sent to the cache service.
@@ -448,6 +452,7 @@ namespace {
         public function clearPage(string $url): string { return self::PAGE; }
         public function test(): P\Result { return P\Result::success(''); }
         public function conflict(): string { return ''; }
+        public function kept(array $response): ?bool { return null; }
     };
     $configuration = configuration([$counted]);
     $configuration->switchedOn();
@@ -614,11 +619,21 @@ namespace {
     $statuses['page_cache']['tone'] = 'warning';
     check($layers->overview($statuses)['title'] === 'Page cache, Object cache need attention', 'every cache that needs attention is named');
 
-    // The warm-up result is a meter: a count the settings page draws as a bar.
-    update_option(P\CacheWarmer::LAST_OPTION, ['time' => time() - 60, 'warmed' => 3, 'total' => 5]);
-    $meter = $page->status()['meter'] ?? [];
-    check(($meter['value'] ?? null) === 3 && ($meter['max'] ?? null) === 5 && ($meter['text'] ?? '') === '3 of 5 pages, a while ago',
-        'the last warm-up is reported as 3 of 5 pages');
+    // The warm-up result is a meter of the pages the page cache stored: a count the
+    // settings page draws as a bar, with the pages it did not store and why.
+    $warmRecord = ['run' => 5, 'finished' => time() - 60, 'total' => 5, 'stored' => 3, 'not_stored' => 1, 'unconfirmed' => 0, 'failed' => 1,
+        'notes' => ['/a/ redirects to /b/', '/c/ answered with HTTP 500']];
+    update_option(P\CacheWarmer::LAST_OPTION, $warmRecord);
+    $status = $page->status();
+    $meter = $status['meter'] ?? [];
+    check(($meter['value'] ?? null) === 3 && ($meter['max'] ?? null) === 5 && ($meter['text'] ?? '') === '3 of 5 pages stored, a while ago'
+        && ($status['details']['Not stored'] ?? '') === '/a/ redirects to /b/; /c/ answered with HTTP 500' && !isset($status['details']['Not confirmed']),
+        'the last warm-up reports the pages stored, and the others with their reasons');
+    update_option(P\CacheWarmer::LAST_OPTION, ['finished' => 0, 'stored' => 1, 'not_stored' => 0, 'failed' => 0, 'unconfirmed' => 2, 'notes' => []] + $warmRecord);
+    $status = $page->status();
+    check(($status['meter']['text'] ?? '') === 'In progress: 1 of 5 pages stored so far' && !isset($status['details']['Not stored'])
+        && ($status['details']['Not confirmed'] ?? '') === '2 pages loaded, but the page cache did not say whether it kept them',
+        'a warm-up in progress says so, and pages the page cache did not confirm are counted, not called stored');
 
     // Warming.
     reset_state();
@@ -632,6 +647,42 @@ namespace {
     update_option(P\Settings::OPTION, ['warm_limit' => '500']);
     check((new P\Settings())->warmLimit() === P\Settings::WARM_LIMIT_MAXIMUM && P\Settings::boundedWarmLimit('x') === P\Settings::WARM_LIMIT_DEFAULT,
         'the warming limit is bounded by one rule');
+
+    // Warming reads whether the page cache kept each page; a 200 alone proves nothing.
+    reset_state();
+    $warmer = new P\CacheWarmer(configuration(), new P\Settings());
+    check($warmer->schedule(['https://shop.example.com//about/', 'https://shop.example.com/about/']) === 1
+        && ($GLOBALS['test']['events'][0][1] ?? []) === [['https://shop.example.com/about/'], 0] && P\CacheWarmer::lastRun() === null,
+        'a menu link typed with "//" is warmed at its real address, once; a single-page warm-up is not recorded');
+    $urls = ['https://shop.example.com/miss/', 'https://shop.example.com/bypass/', 'https://shop.example.com/silent/',
+        'https://shop.example.com/moved/', 'https://shop.example.com/broken/', 'https://shop.example.com/down/'];
+    update_option(P\CacheWarmer::LAST_OPTION, ['run' => 77, 'finished' => 0, 'total' => 6, 'stored' => 0, 'not_stored' => 0, 'unconfirmed' => 0, 'failed' => 0, 'notes' => []]);
+    $GLOBALS['test']['requests'] = [];
+    $GLOBALS['test']['responses'] = [
+        respond(200, ['x-cache-manager-for-cloudpanel' => 'MISS']),
+        respond(200, ['x-cache-manager-for-cloudpanel' => 'BYPASS']),
+        respond(200),
+        respond(301, ['location' => 'https://shop.example.com/new/']),
+        respond(500),
+        // No response queued for the last page: the request fails.
+    ];
+    $warmer->warm($urls, 77);
+    $run = P\CacheWarmer::lastRun();
+    check($run['stored'] === 1 && $run['not_stored'] === 2 && $run['unconfirmed'] === 1 && $run['failed'] === 2 && $run['finished'] > 0,
+        'a page the Companion stored (MISS) counts as stored; BYPASS and a redirect as not stored; no signal as unconfirmed; an error status or no answer as failed');
+    check($run['notes'] === ['/bypass/ was passed through without being stored (the page cache treats it as private)', '/moved/ redirects to https://shop.example.com/new/',
+        '/broken/ answered with HTTP 500', '/down/ could not be loaded: no response queued'], 'each page not stored is named with its reason');
+    $sent = $GLOBALS['test']['requests'][0];
+    check(array_column($GLOBALS['test']['requests'], 'url') === $urls && $sent['method'] === 'GET' && $sent['redirection'] === 0 && !isset($sent['cookies']),
+        'each page is loaded once, as a logged-out visitor, without following redirects');
+    $warmer->warm(['https://shop.example.com/late/'], 76);
+    check(P\CacheWarmer::lastRun() === $run, 'pages of a replaced warm-up are not counted in the newer one');
+    check((new P\CompanionServer('shop.example.com'))->kept(respond(200, ['x-cache-manager-for-cloudpanel' => 'HIT'])) === true,
+        'a page the Companion served from storage (HIT) counts as stored');
+    $varnish = cloudpanel(CLOUDPANEL_SETTINGS);
+    check($varnish->kept(respond(200, ['x-cache-tags' => '96b1,96b1-post-12'])) === true && $varnish->kept(respond(200)) === null
+        && $varnish->kept(respond(200, ['x-cache-tags' => '96b10,96b10-post-4'])) === null,
+        'with CloudPanel\'s Varnish, only this site\'s cache tag counts as stored; its absence proves nothing');
 
     // Metadata writes: reading the site (view counters) never clears; an edit does.
     $metadata = static function (string $method, bool $admin = false, bool $ajax = false, bool $cron = false): bool {
@@ -651,6 +702,9 @@ namespace {
         'a metadata write from a form, an admin save or an AJAX save still clears the page cache');
     check($metadata('GET', true) && $metadata('GET', false, false, true) && $metadata(''),
         'a metadata write from an admin screen, a scheduled task or the command line still clears the page cache');
+    reset_state();
+    (new P\ContentInvalidation(new P\InvalidationQueue(configuration())))->metadata(1, 42, '_elementor_css');
+    check($GLOBALS['wpdb']->row === null, 'Elementor writing its generated styling (a page view or a styling rebuild) does not clear the page cache');
     $termMetadata = static function (string $method): bool {
         reset_state();
         $GLOBALS['test']['admin'] = false;

@@ -50,6 +50,16 @@ interface PageCacheServer
     public function test(): Result;
 
     /**
+     * Whether the page cache kept the page a logged-out request just loaded, read
+     * from the 200 response's own headers.
+     *
+     * @param array $response A wp_remote_get() response.
+     * @return bool|null True when kept, false when it was passed through without
+     *                   being stored, null when the response says neither.
+     */
+    public function kept(array $response): ?bool;
+
+    /**
      * What the site owner should switch off because another plugin manages the
      * same cache, or ''. Reads local state only.
      */

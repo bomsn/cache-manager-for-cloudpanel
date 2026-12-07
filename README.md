@@ -11,7 +11,7 @@ A WordPress plugin for sites hosted on [CloudPanel](https://www.cloudpanel.io/).
 | **Page cache** | Serves pages to visitors from Varnish and clears them as soon as you edit content. | CloudPanel's Varnish Cache switched on for the site, or the CloudPanel Companion |
 | **Cloudflare** | Purges your Cloudflare zone, or a single page, when you ask. | An API token, or the Cloudflare plugin signed in |
 | **Object cache** | Flushes Redis, Memcached or any other persistent object cache. | An object cache drop-in |
-| **WordPress** | Removes expired transients and, if you use Elementor, regenerates its CSS files. | Nothing |
+| **WordPress** | Removes expired transients and, if you use Elementor, builds its CSS again for every page. | Nothing |
 
 The page cache works with either of two Varnish setups:
 
@@ -73,7 +73,7 @@ Below that, each cache has a card with its status, the details that matter (how 
 At the bottom you can choose:
 
 - **Clear all includes**: which caches **Clear all caches** clears.
-- **Cache warming**: after the page cache is cleared, the home page and the pages in your main menu are loaded again in the background, so your first visitors get cached pages. It is on by default, for up to 30 pages.
+- **Cache warming**: after the page cache is cleared, the home page and the pages in your main menu are loaded again in the background, so your first visitors get cached pages. It is on by default, for up to 30 pages. The page cache card shows how many of them the page cache actually stored, which ones it did not store and why (a redirect, a page it treats as private, an error), and how many it did not confirm either way. A page is never counted as stored just because it loaded.
 - **Cloudflare**: your API token and, if needed, the Zone ID (see below).
 
 ### The Cache menu
@@ -90,6 +90,15 @@ Administrators get a **Cache** menu in the admin bar, both on the site and in th
 An amber dot next to **Cache** means the page cache needs attention: its settings in `wp-config.php` are invalid, its service is down (pages are served uncached until it recovers), a clear failed, or another plugin clears the same cache. The reason is shown at the top of the menu.
 
 After every action, a short notice lists each cache and what happened to it: cleared, skipped (with the reason) or failed (with the reason).
+
+### Elementor
+
+If your site uses Elementor, the plugin makes sure the page cache never keeps a page without its styling.
+
+- **Regenerate Elementor CSS** (in the Cache menu, on the WordPress card, and part of **Clear all caches**) builds the CSS of the site kit and every published Elementor page again on the server, in the background. Pages keep their current styling until the new one replaces it. When it is done, the page cache is cleared and the key pages are warmed, so visitors get pages built with the new styling.
+- **When Elementor deletes its styling itself** (its **Clear Files & Data** tool, or when a plugin is switched on, off or updated), cached pages may link to CSS files that no longer exist, so the page cache is cleared at once, and the styling is built again in the background, then the page cache is cleared and warmed again. While it is being built, the Companion's page cache does not store pages, so no visitor or bot can leave one without its styling in the cache. CloudPanel's own Varnish has no such signal from WordPress: it may store a page during those minutes, and the clear at the end removes it.
+
+The WordPress card shows the rebuild's progress, the last rebuild and any page whose styling could not be built. The work runs in short WP-Cron batches; a page that stops the server is retried once and then skipped and reported, so one broken page never holds up the rest. If WP-Cron misses a batch, opening the dashboard as an administrator starts it again.
 
 ### After plugin, theme and WordPress updates
 
@@ -153,7 +162,7 @@ cd wp-content/plugins/cache-manager-for-cloudpanel && git fetch origin && git re
 ## Deactivating and deleting
 
 - **Deactivating:** while the page cache is on, WordPress only lets you deactivate the plugin once the page cache has been cleared, so visitors never see stale pages.
-- **Deleting** the plugin removes its settings, the saved Cloudflare token, its clear and warm-up history, any pending change notice, its invalidation queue table and its scheduled tasks. CloudPanel's Varnish Cache stays as set in CloudPanel. With the Companion, its page cache settings in `wp-config.php` stay; to retire that page cache completely, follow "Disabling or retiring an installation" in the Companion's [how-it-works guide](https://github.com/bomsn/cloudpanel-companion/blob/master/docs/how-it-works.md).
+- **Deleting** the plugin removes its settings, the saved Cloudflare token, its clear, warm-up and Elementor rebuild history, any pending change notice, its invalidation queue table and its scheduled tasks. CloudPanel's Varnish Cache stays as set in CloudPanel. With the Companion, its page cache settings in `wp-config.php` stay; to retire that page cache completely, follow "Disabling or retiring an installation" in the Companion's [how-it-works guide](https://github.com/bomsn/cloudpanel-companion/blob/master/docs/how-it-works.md).
 
 ## What the page cache stores
 
@@ -167,7 +176,7 @@ With either setup, pages are cleared automatically when you change a post, page,
 
 ## For developers
 
-- **Check a page:** with the Companion, the `X-Cache-Manager-For-CloudPanel` response header is `HIT` (served from the cache), `MISS` (just built and stored) or `BYPASS` (deliberately not cached). With CloudPanel's Varnish, cached pages carry CloudPanel's `X-Cache-Tags` header.
+- **Check a page:** with the Companion, the `X-Cache-Manager-For-CloudPanel` response header is `HIT` (served from the cache), `MISS` (just built and stored) or `BYPASS` (deliberately not cached). With CloudPanel's Varnish, cached pages carry CloudPanel's `X-Cache-Tags` header. The warm-up reads the same headers. If your server removes them before the response reaches visitors, the warm-up reports its pages as not confirmed rather than stored.
 - **Clear after your own changes:** if your theme or another plugin changes something this plugin can't see (an options page, data in custom tables), clear the page cache for the whole site after saving. It is sent when the request ends, with automatic retries, and does nothing while the page cache is off.
 
   ```php
@@ -184,7 +193,7 @@ With either setup, pages are cleared automatically when you change a post, page,
   ```
 
 - **Keep pages longer or shorter:** with CloudPanel's Varnish, set the cache lifetime in the site's **Varnish Cache** tab. With the Companion, set `CACHE_MANAGER_FOR_CLOUDPANEL_ORIGIN_TTL` in `wp-config.php` to a number of seconds between 300 and 86400 (the default is 3600); its 5-minute limit for Cloudflare and browsers stays the same.
-- **Tests:** `python3 tests/php_checks.py` lints every PHP file and runs the unit checks. It needs only a PHP 8.1+ command line. The Varnish rules in `server/cache-policy.vcl` are tested against real Varnish and the Companion's cache service with `python3 tests/varnish_policy.py /path/to/cloudpanel-companion` (Linux, with `varnishd` installed).
+- **Tests:** `python3 tests/php_checks.py` lints every PHP file and runs the unit checks. It needs only a PHP 8.1+ command line. The Varnish rules in `server/cache-policy.vcl` are tested against real Varnish and the Companion's cache service with `python3 tests/varnish_policy.py /path/to/cloudpanel-companion` (Linux, with `varnishd` installed). The Elementor styling rebuild is tested on a real WordPress site with Elementor and this plugin active: `wp eval-file wp-content/plugins/cache-manager-for-cloudpanel/tests/styling_rebuild.php --user=<administrator>` (local or development sites only; it creates and then removes its own test pages, and Elementor's generated CSS is deleted and built again).
 
 ## License
 

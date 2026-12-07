@@ -122,6 +122,20 @@ final class CompanionServer implements PageCacheServer
         });
     }
 
+    /**
+     * The Companion's policy (server/cache-policy.vcl, vcl_deliver) labels every
+     * response it serves: MISS for a page it just stored, HIT for one it served
+     * from storage, BYPASS for one it passed through without storing.
+     */
+    public function kept(array $response): ?bool
+    {
+        return match ((string) wp_remote_retrieve_header($response, 'x-cache-manager-for-cloudpanel')) {
+            'MISS', 'HIT' => true,
+            'BYPASS' => false,
+            default => null,
+        };
+    }
+
     public function conflict(): string
     {
         return defined(self::CLP_VARNISH_CACHE)
